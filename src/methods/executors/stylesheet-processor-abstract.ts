@@ -77,11 +77,23 @@ export abstract class StylesheetProcessorAbstract {
     // WeakRef is not yet supported in ESR (<79) so Shadow DOM processing won't work there
     if ('WeakRef' in window) {
       const shadow_roots = this.shadow_roots;
-      const attachShadowReal = Element.prototype.attachShadow;
+      // The page must not be able to tell the wrapper from the original: some
+      // bot checks do, and then refuse to let the user through. An error
+      // created on the content script's side reaches the page as a generic
+      // "An exception was thrown", so call the page's own function instead,
+      // which throws the page's own errors, and pass everything on untouched.
+      const attachShadowReal = (window as any).wrappedJSObject.Element.prototype
+        .attachShadow as Element['attachShadow'];
 
-      function attachShadow(this: Element, init: ShadowRootInit) {
-        const root = attachShadowReal.call(this, init);
-        shadow_roots.push(new WeakRef(root));
+      function attachShadow(this: Element, ...args: [ShadowRootInit]) {
+        const root = Reflect.apply(attachShadowReal, this, args);
+        // attachShadowReal was taken through wrappedJSObject, so root comes without
+        // Xray vision too: reading its properties could run the page's code.
+        // Keep the protected view of the same shadow root for our own use.
+        const xray_root = (this as any).openOrClosedShadowRoot;
+        if (xray_root) {
+          shadow_roots.push(new WeakRef(xray_root));
+        }
         return root;
       }
       exportFunction(attachShadow, Element.prototype, {
